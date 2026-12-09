@@ -584,7 +584,7 @@ async def start_web_server():
     app.router.add_post("/api/cart/add",api_cart_add)
     app.router.add_post("/api/cart/remove",api_cart_remove)
     app.router.add_post("/api/cart/adjust",api_cart_adjust)
-app.router.add_post("/api/cart/checkout",api_checkout)
+    app.router.add_post("/api/cart/checkout",api_checkout)
     app.router.add_post("/api/avatar/mode",api_avatar_mode)
     app.router.add_post("/api/avatar/upload",api_avatar_upload)
     app.router.add_post("/api/sponsor",api_sponsor)
