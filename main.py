@@ -29,7 +29,7 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO)
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
-DB = "star_shop.db"
+DB = os.getenv("DB_PATH", "star_shop.db")
 try:
     PRICE = Decimal(os.getenv("PRICE_PER_STAR_UAH", "0.82").replace(",", "."))
 except InvalidOperation:
@@ -40,7 +40,7 @@ RULES = os.getenv("SHOP_RULES", "Уточняйте условия у подде
 SPONSOR = os.getenv("SPONSORSHIP_INFO", "Свяжитесь с поддержкой.")
 
 if not TOKEN or TOKEN == "PASTE_BOT_TOKEN_HERE":
-    raise RuntimeError("Set BOT_TOKEN in Render Environment")
+    raise RuntimeError("Заполните BOT_TOKEN в .env")
 
 bot = Bot(TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher(storage=MemoryStorage())
@@ -555,15 +555,15 @@ async def api_sponsor(request):
     except Exception: logging.exception("Не удалось отправить ответ о спонсорстве")
     return web.json_response({"ok":True,"request_id":sid})
 
-WEB_RUNNER = None
-
 async def start_web_server():
-    global WEB_RUNNER
     app=web.Application(client_max_size=3*1024*1024)
     root=Path(__file__).parent
+    app.router.add_get("/health", lambda r: web.json_response({"ok": True}))
     app.router.add_get("/",lambda r:web.FileResponse(root/"index.html"))
     app.router.add_get("/mini_app/star_shop_bot.png",lambda r:web.FileResponse(root/"star_shop_bot.png"))
-    app.router.add_static("/avatars/",root/"avatars",show_index=False)
+    avatars_dir = root / "avatars"
+    avatars_dir.mkdir(exist_ok=True)
+    app.router.add_static("/avatars/",avatars_dir,show_index=False)
     app.router.add_get("/api/bootstrap",api_bootstrap)
     app.router.add_post("/api/cart/add",api_cart_add)
     app.router.add_post("/api/cart/remove",api_cart_remove)
@@ -571,7 +571,7 @@ async def start_web_server():
     app.router.add_post("/api/avatar/mode",api_avatar_mode)
     app.router.add_post("/api/avatar/upload",api_avatar_upload)
     app.router.add_post("/api/sponsor",api_sponsor)
-    runner=web.AppRunner(app); await runner.setup(); WEB_RUNNER=runner; site=web.TCPSite(runner,"0.0.0.0",int(os.getenv("PORT",os.getenv("WEBAPP_PORT","8080")))); await site.start()
+    runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,os.getenv("WEBAPP_HOST","0.0.0.0"),int(os.getenv("PORT", os.getenv("WEBAPP_PORT", "8080")))); await site.start()
     logging.info("Mini App web server started on port %s",os.getenv("PORT",os.getenv("WEBAPP_PORT","8080")))
 
 async def main():
