@@ -485,7 +485,47 @@ async def api_cart_remove(request):
         if not isinstance(idx,int) or idx<0 or idx>=len(rows):return web.json_response({"error":"Позиция не найдена"},status=404)
         await d.execute("DELETE FROM cart_items WHERE id=? AND user_id=?",(rows[idx][0],u["id"])); await d.commit()
     return web.json_response({"ok":True})
+async def api_cart_adjust(request):
+    u = await webapp_user(request)
+    data = await request.json()
+    idx = data.get("index")
+    delta = data.get("delta")
 
+    if not isinstance(idx, int) or not isinstance(delta, int) or delta not in (-1, 1):
+        return web.json_response({"error": "Некорректное изменение количества"}, status=400)
+
+    async with aiosqlite.connect(DB) as d:
+        cur = await d.execute(
+            "SELECT id, quantity FROM cart_items WHERE user_id=? ORDER BY id",
+            (u["id"],)
+        )
+        rows = await cur.fetchall()
+
+        if idx < 0 or idx >= len(rows):
+            return web.json_response({"error": "Позиция не найдена"}, status=404)
+
+        item_id, quantity = rows[idx]
+        new_quantity = quantity + delta
+
+        if new_quantity < 1:
+            return web.json_response({"error": "Минимум 1 ⭐"}, status=400)
+
+        cur = await d.execute(
+            "SELECT COALESCE(SUM(quantity),0) FROM cart_items WHERE user_id=?",
+            (u["id"],)
+        )
+        total = (await cur.fetchone())[0]
+
+        if delta > 0 and total >= 1000000:
+            return web.json_response({"error": "Максимум 1 000 000 ⭐"}, status=400)
+
+        await d.execute(
+            "UPDATE cart_items SET quantity=? WHERE id=? AND user_id=?",
+            (new_quantity, item_id, u["id"])
+        )
+        await d.commit()
+
+    return web.json_response({"ok": True, "quantity": new_quantity})
 async def api_checkout(request):
     u=await webapp_user(request); uid=int(u["id"])
     async with aiosqlite.connect(DB) as d:
@@ -543,7 +583,8 @@ async def start_web_server():
     app.router.add_get("/api/bootstrap",api_bootstrap)
     app.router.add_post("/api/cart/add",api_cart_add)
     app.router.add_post("/api/cart/remove",api_cart_remove)
-    app.router.add_post("/api/cart/checkout",api_checkout)
+    app.router.add_post("/api/cart/adjust",api_cart_adjust)
+app.router.add_post("/api/cart/checkout",api_checkout)
     app.router.add_post("/api/avatar/mode",api_avatar_mode)
     app.router.add_post("/api/avatar/upload",api_avatar_upload)
     app.router.add_post("/api/sponsor",api_sponsor)
