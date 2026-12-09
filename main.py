@@ -29,7 +29,7 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO)
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
-DB = os.getenv("DB_PATH", "star_shop.db")
+DB = "star_shop.db"
 try:
     PRICE = Decimal(os.getenv("PRICE_PER_STAR_UAH", "0.82").replace(",", "."))
 except InvalidOperation:
@@ -40,7 +40,7 @@ RULES = os.getenv("SHOP_RULES", "Уточняйте условия у подде
 SPONSOR = os.getenv("SPONSORSHIP_INFO", "Свяжитесь с поддержкой.")
 
 if not TOKEN or TOKEN == "PASTE_BOT_TOKEN_HERE":
-    raise RuntimeError("Заполните BOT_TOKEN в .env")
+    raise RuntimeError("Set BOT_TOKEN in Render Environment")
 
 bot = Bot(TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher(storage=MemoryStorage())
@@ -166,6 +166,21 @@ async def checkout(message, uid):
         "После оплаты отправьте скриншот или файл подтверждения сюда. "
         "Администратор проверит платёж вручную. Не отправляйте CVV, пароли или коды.")
     await notify_admins(f"🆕 Новый заказ №{oid}: пользователь {uid}, {q} ⭐, {fmt(amount)}")
+        await message.answer("Корзина пуста.")
+        return
+    amount = cost(q)
+    async with aiosqlite.connect(DB) as d:
+        c = await d.execute("INSERT INTO orders(user_id,quantity,amount,status) VALUES(?,?,?,'awaiting_payment')",
+                            (uid, q, float(amount)))
+        oid = c.lastrowid
+        await d.execute("UPDATE carts SET quantity=0 WHERE user_id=?", (uid,))
+        await d.commit()
+    await message.answer(
+        f"🧾 <b>Заказ №{oid} создан</b>\n{q} ⭐ — <b>{fmt(amount)}</b>\n\n"
+        f"💳 <b>Инструкция по оплате:</b>\n{PAYMENT}\n\n"
+        "После оплаты отправьте скриншот или файл подтверждения сюда. "
+        "Администратор проверит платёж вручную. Не отправляйте CVV, пароли или коды.")
+    await notify_admins(f"🆕 Новый заказ №{oid}: пользователь {uid}, {q} ⭐, {fmt(amount)}")
 
 @dp.message(CommandStart())
 async def start(m: Message, state: FSMContext):
@@ -222,7 +237,8 @@ async def cart(m: Message):
         await m.answer("🛒 Корзина пуста."); return
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="➖ Уменьшить на 1", callback_data="minus"),
-         InlineKeyboardButton(text="🗑 Очистить", callback_data="clear")],
+         InlineKeyboardButton(text="➕ Добавить 1", callback_data="plus")],
+        [InlineKeyboardButton(text="🗑 Очистить", callback_data="clear")],
         [InlineKeyboardButton(text="✅ Оформить заказ", callback_data="checkout")]
     ])
     await m.answer(f"🛒 <b>Корзина</b>\n{q} ⭐\nИтого: <b>{fmt(cost(q))}</b>", reply_markup=kb)
@@ -236,10 +252,27 @@ async def minus(c: CallbackQuery):
         await c.message.edit_text(f"🛒 <b>Корзина</b>\n{q} ⭐\nИтого: <b>{fmt(cost(q))}</b>",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="➖ Уменьшить на 1", callback_data="minus"),
-                 InlineKeyboardButton(text="🗑 Очистить", callback_data="clear")],
+                 InlineKeyboardButton(text="➕ Добавить 1", callback_data="plus")],
+                [InlineKeyboardButton(text="🗑 Очистить", callback_data="clear")],
                 [InlineKeyboardButton(text="✅ Оформить заказ", callback_data="checkout")]]))
     else:
         await c.message.edit_text("🛒 Корзина пуста.")
+
+@dp.callback_query(F.data == "plus")
+async def plus(c: CallbackQuery):
+    q = await cart_get(c.from_user.id)
+    if q >= 1_000_000:
+        await c.answer("Достигнут максимум 1 000 000 ⭐", show_alert=True)
+        return
+    q += 1
+    await cart_set(c.from_user.id, q)
+    await c.answer("Добавлена 1 ⭐")
+    await c.message.edit_text(f"🛒 <b>Корзина</b>\n{q} ⭐\nИтого: <b>{fmt(cost(q))}</b>",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="➖ Уменьшить на 1", callback_data="minus"),
+             InlineKeyboardButton(text="➕ Добавить 1", callback_data="plus")],
+            [InlineKeyboardButton(text="🗑 Очистить", callback_data="clear")],
+            [InlineKeyboardButton(text="✅ Оформить заказ", callback_data="checkout")]]))
 
 @dp.callback_query(F.data == "clear")
 async def clear(c: CallbackQuery):
@@ -304,26 +337,6 @@ async def rules(m: Message): await m.answer(f"📜 <b>Правила магаз�
 
 @dp.message(F.text == "💲 Спонсорство")
 async def sponsor(m: Message): await m.answer(f"💲 <b>Спонсорство</b>\n{SPONSOR}")
-
-async def receive_proof(m: Message, file_id: str, as_photo: bool):
-    async with aiosqlite.connect(DB) as d:
-        c = await d.execute("SELECT id FROM orders WHERE user_id=? AND status='awaiting_payment' ORDER BY id DESC LIMIT 1", (m.from_user.id,))
-        r = await c.fetchone()
-    if not r:
-        await m.answer("Нет заказа, ожидающего подтверждение оплаты. Сначала оформите заказ."); return
-    oid = r[0]
-    await order_status(oid, "payment_review", file_id)
-    o = await order_get(oid)
-    await m.answer(f"📨 Подтверждение получено. Заказ №{oid} отправлен администратору.")
-    for aid in ADMIN_IDS:
-        try:
-            if as_photo:
-                await bot.send_photo(aid, file_id, caption="📸 <b>Подтверждение оплаты</b>\n\n"+order_description(o), reply_markup=admin_kb(oid))
-            else:
-                await bot.send_document(aid, file_id, caption="📸 <b>Подтверждение оплаты</b>\n\n"+order_description(o), reply_markup=admin_kb(oid))
-        except Exception:
-            logging.exception("Не удалось переслать подтверждение")
-
 @dp.message(F.photo)
 async def proof_photo(m: Message):
     await receive_proof(m, m.photo[-1].file_id, True)
@@ -406,51 +419,14 @@ async def a_stats(c: CallbackQuery):
 async def a_top(c: CallbackQuery):
     if not admin(c.from_user.id): await c.answer("Нет доступа", show_alert=True); return
     async with aiosqlite.connect(DB) as d:
-        cur = await d.execute("""SELECT u.full_name,u.username,u.user_id,SUM(o.quantity) FROM orders o
-            JOIN users u ON u.user_id=o.user_id WHERE o.status='completed'
-            GROUP BY o.user_id ORDER BY SUM(o.quantity) DESC LIMIT 5""")
+        cur = await d.execute("""SELECT u.user_id,u.username,u.full_name,COUNT(o.id),COALESCE(SUM(o.quantity),0)
+            FROM users u LEFT JOIN orders o ON o.user_id=u.user_id AND o.status='completed'
+            GROUP BY u.user_id ORDER BY SUM(o.quantity) DESC LIMIT 5""")
         rows = await cur.fetchall()
-    if rows:
-        lines = ["🏆 <b>ТОП-5 за всё время</b>"]
-        for i,(name,username,uid,stars) in enumerate(rows,1):
-            lines.append(f"{i}. {name or 'Покупатель'} ({'@'+username if username else uid}) — <b>{stars} ⭐</b>")
-        text = "\n".join(lines)
-    else: text = "Завершённых покупок пока нет."
-    await c.message.answer(text); await c.answer()
-
-@dp.message(Command("setprice"))
-async def setprice(m: Message):
-    global PRICE
-    if not admin(m.from_user.id): return
-    parts = (m.text or "").split(maxsplit=1)
-    if len(parts) != 2:
-        await m.answer("Формат: /setprice 1.30"); return
-    try:
-        value = Decimal(parts[1].replace(",", "."))
-        if value <= 0 or value > 100000: raise ValueError
-    except Exception:
-        await m.answer("Введите корректную цену, например /setprice 1.30"); return
-    PRICE = value
-    await m.answer(f"✅ Цена обновлена: {fmt(PRICE)} за 1 ⭐. После перезапуска обновите PRICE_PER_STAR_UAH в .env.")
-
-@dp.message(Command("vip"))
-async def vip_on(m: Message):
-    if not admin(m.from_user.id): return
-    p = (m.text or "").split()
-    if len(p) != 2 or not p[1].isdigit(): await m.answer("Формат: /vip USER_ID"); return
-    async with aiosqlite.connect(DB) as d:
-        await d.execute("UPDATE users SET is_vip=1 WHERE user_id=?", (int(p[1]),)); await d.commit()
-    await m.answer("VIP активирован, если пользователь уже запускал бота.")
-
-@dp.message(Command("unvip"))
-async def vip_off(m: Message):
-    if not admin(m.from_user.id): return
-    p = (m.text or "").split()
-    if len(p) != 2 or not p[1].isdigit(): await m.answer("Формат: /unvip USER_ID"); return
-    async with aiosqlite.connect(DB) as d:
-        await d.execute("UPDATE users SET is_vip=0 WHERE user_id=?", (int(p[1]),)); await d.commit()
-    await m.answer("VIP снят.")
-
+    if not rows: await c.message.answer("Пока нет данных.")
+    for uid,username,name,count,stars in rows:
+        await c.message.answer(f"👤 {name or '—'} (@{username or '—'})\nЗаказов: {count}\nПолучено: {stars} ⭐")
+    await c.answer()
 def verify_webapp_init_data(init_data: str):
     if not init_data or not TOKEN:
         return None
@@ -555,15 +531,15 @@ async def api_sponsor(request):
     except Exception: logging.exception("Не удалось отправить ответ о спонсорстве")
     return web.json_response({"ok":True,"request_id":sid})
 
+WEB_RUNNER = None
+
 async def start_web_server():
+    global WEB_RUNNER
     app=web.Application(client_max_size=3*1024*1024)
     root=Path(__file__).parent
-    app.router.add_get("/health", lambda r: web.json_response({"ok": True}))
     app.router.add_get("/",lambda r:web.FileResponse(root/"index.html"))
     app.router.add_get("/mini_app/star_shop_bot.png",lambda r:web.FileResponse(root/"star_shop_bot.png"))
-    avatars_dir = root / "avatars"
-    avatars_dir.mkdir(exist_ok=True)
-    app.router.add_static("/avatars/",avatars_dir,show_index=False)
+    app.router.add_static("/avatars/",root/"avatars",show_index=False)
     app.router.add_get("/api/bootstrap",api_bootstrap)
     app.router.add_post("/api/cart/add",api_cart_add)
     app.router.add_post("/api/cart/remove",api_cart_remove)
@@ -571,7 +547,7 @@ async def start_web_server():
     app.router.add_post("/api/avatar/mode",api_avatar_mode)
     app.router.add_post("/api/avatar/upload",api_avatar_upload)
     app.router.add_post("/api/sponsor",api_sponsor)
-    runner=web.AppRunner(app); await runner.setup(); site=web.TCPSite(runner,os.getenv("WEBAPP_HOST","0.0.0.0"),int(os.getenv("PORT", os.getenv("WEBAPP_PORT", "8080")))); await site.start()
+    runner=web.AppRunner(app); await runner.setup(); WEB_RUNNER=runner; site=web.TCPSite(runner,"0.0.0.0",int(os.getenv("PORT",os.getenv("WEBAPP_PORT","8080")))); await site.start()
     logging.info("Mini App web server started on port %s",os.getenv("PORT",os.getenv("WEBAPP_PORT","8080")))
 
 async def main():
