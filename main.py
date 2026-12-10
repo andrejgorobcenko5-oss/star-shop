@@ -172,7 +172,7 @@ async def start(m: Message, state: FSMContext):
     await state.clear()
     await register(m.from_user)
     await m.answer(f"Привет, <b>{m.from_user.full_name}</b>!\nДобро пожаловать в ⭐ <b>STAR SHOP</b>.", reply_markup=MENU)
-    @dp.message(Command("cancel"))
+@dp.message(Command("cancel"))
 async def cancel(m: Message, state: FSMContext):
     await state.clear()
     await m.answer("Действие отменено.", reply_markup=MENU)
