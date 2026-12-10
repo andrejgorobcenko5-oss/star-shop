@@ -404,7 +404,7 @@ async def a_stats(c: CallbackQuery):
 
 @dp.callback_query(F.data == "a_top")
 async def a_top(c: CallbackQuery):
-     
+         
     if not admin(c.from_user.id): await c.answer("Нет доступа", show_alert=True); return
     async with aiosqlite.connect(DB) as d:
         cur = await d.execute("""SELECT u.full_name,u.username,u.user_id,SUM(o.quantity) FROM orders o
@@ -451,7 +451,7 @@ async def vip_off(m: Message):
     async with aiosqlite.connect(DB) as d:
         await d.execute("UPDATE users SET is_vip=0 WHERE user_id=?", (int(p[1]),)); await d.commit()
     await m.answer("VIP снят.")
-    
+        
 def verify_webapp_init_data(init_data: str):
     if not init_data or not TOKEN:
         return None
@@ -532,7 +532,7 @@ async def api_cart_adjust(request):
         await d.execute("UPDATE cart_items SET quantity=? WHERE id=? AND user_id=?",(new_quantity,item_id,u["id"]))
         await d.commit()
     return web.json_response({"ok":True,"quantity":new_quantity})
-
+        
 async def api_checkout(request):
     u=await webapp_user(request); uid=int(u["id"])
     async with aiosqlite.connect(DB) as d:
@@ -611,3 +611,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+        
