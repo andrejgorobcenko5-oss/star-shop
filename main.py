@@ -4,6 +4,7 @@ import os
 import json
 import hmac
 import hashlib
+from html import escape
 import base64
 import time
 from pathlib import Path
@@ -561,8 +562,23 @@ async def api_checkout(request):
         await d.execute("DELETE FROM cart_items WHERE user_id=?",(uid,)); await d.commit()
     try:
         await bot.send_message(uid,f"🧾 <b>Заказ №{oid} создан</b>\nПозиции: {', '.join(str(x)+' ⭐' for x in items)}\nВсего: <b>{q} ⭐ — {fmt(amount)}</b>\n\n💳 Инструкция по оплате:\n{PAYMENT}\n\nОплата проверяется администратором вручную. Не отправляйте CVV, пароли или коды.")
-    except Exception:logging.exception("Не удалось отправить детали заказа пользователю")
-    await notify_admins(f"🆕 Новый заказ №{oid}: пользователь {uid}, {q} ⭐, {fmt(amount)}")
+    except Exception:
+        logging.exception("Не удалось отправить детали заказа пользователю")
+
+    buyer_name = escape(" ".join(x for x in [u.get("first_name", ""), u.get("last_name", "")] if x) or "Без имени")
+    buyer_username = "@" + escape(u["username"]) if u.get("username") else "Не указан"
+    buyer_link = f'<a href="tg://user?id={uid}">Открыть профиль покупателя</a>'
+
+    await notify_admins(
+        f"🆕 <b>Новый заказ №{oid}</b>\n\n"
+        f"👤 Покупатель: {buyer_name}\n"
+        f"📱 Username: {buyer_username}\n"
+        f"🆔 ID: <code>{uid}</code>\n"
+        f"🔗 {buyer_link}\n\n"
+        f"⭐ Количество: {q}\n"
+        f"💰 Сумма: {fmt(amount)}"
+    )
+
     return web.json_response({"ok":True,"order_id":oid})
 
 async def api_avatar_mode(request):
