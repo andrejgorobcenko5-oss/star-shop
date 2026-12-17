@@ -451,23 +451,43 @@ async def vip_off(m: Message):
     await m.answer("VIP снят.")
 
 def verify_webapp_init_data(init_data: str):
-    if not init_data or not TOKEN:
+    if not init_data:
+        logging.warning("AUTH: initData is EMPTY")
         return None
+
+    if not TOKEN:
+        logging.warning("AUTH: BOT_TOKEN is EMPTY")
+        return None
+
     try:
         pairs = dict(parse_qsl(init_data, keep_blank_values=True))
         received_hash = pairs.pop("hash", None)
         pairs.pop("signature", None)
+
         if not received_hash:
+            logging.warning("AUTH: HASH is MISSING")
             return None
+
         check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
-        secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()
+        secret = hmac.new(
+            b"WebAppData", TOKEN.encode(), hashlib.sha256
+        ).digest()
         calculated = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+
         if not hmac.compare_digest(calculated, received_hash):
+            logging.warning("AUTH: HASH MISMATCH")
             return None
+
         if int(pairs.get("auth_date", "0")) < int(time.time()) - 86400:
+            logging.warning("AUTH: DATA EXPIRED")
             return None
+
+        logging.info("AUTH: SUCCESS")
         return json.loads(pairs.get("user", "{}"))
-    except Exception:
+
+    except Exception as e:
+        logging.warning("AUTH: ERROR %s", type(e).__name__)
+        return None
         return None
 
 async def webapp_user(request):
