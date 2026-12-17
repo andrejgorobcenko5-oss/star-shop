@@ -462,7 +462,6 @@ def verify_webapp_init_data(init_data: str):
     try:
         pairs = dict(parse_qsl(init_data, keep_blank_values=True))
         received_hash = pairs.pop("hash", None)
-        pairs.pop("signature", None)
 
         if not received_hash:
             logging.warning("AUTH: HASH is MISSING")
