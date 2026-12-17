@@ -379,16 +379,177 @@ async def admin_panel(m: Message):
     await m.answer("🛠 <b>Админ-панель STAR SHOP</b>", reply_markup=kb)
     await m.answer("Команды:\n/setprice 1.30 — цена за 1 ⭐\n/vip USER_ID — выдать VIP\n/unvip USER_ID — снять VIP")
 
+
+ORDER_STATUSES = {
+    "awaiting_payment": "🕒 Ожидают оплаты",
+    "payment_review": "🔍 На проверке",
+    "paid": "💰 Оплачены / ожидают выдачи",
+    "completed": "✅ Завершённые",
+    "rejected": "❌ Отклонённые"
+}
+
+
+def orders_categories_kb(counts):
+    rows = []
+
+    for status, title in ORDER_STATUSES.items():
+        count = counts.get(status, 0)
+        rows.append([
+            InlineKeyboardButton(
+                text=f"{title} ({count})",
+                callback_data=f"a_orders_status:{status}"
+            )
+        ])
+
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def order_detail_kb(oid, status):
+    rows = []
+
+    if status == "payment_review":
+        rows.append([
+            InlineKeyboardButton(
+                text="✅ Подтвердить оплату",
+                callback_data=f"paid:{oid}"
+            ),
+            InlineKeyboardButton(
+                text="❌ Отклонить",
+                callback_data=f"reject:{oid}"
+            )
+        ])
+
+    elif status == "awaiting_payment":
+        rows.append([
+            InlineKeyboardButton(
+                text="❌ Отклонить заказ",
+                callback_data=f"reject:{oid}"
+            )
+        ])
+
+    elif status == "paid":
+        rows.append([
+            InlineKeyboardButton(
+                text="📦 Выдано — завершить",
+                callback_data=f"done:{oid}"
+            )
+        ])
+
+    rows.append([
+        InlineKeyboardButton(
+            text="⬅️ К списку заказов",
+            callback_data=f"a_orders_status:{status}"
+        )
+    ])
+
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 @dp.callback_query(F.data == "a_orders")
 async def a_orders(c: CallbackQuery):
-    if not admin(c.from_user.id): await c.answer("Нет доступа", show_alert=True); return
+    if not admin(c.from_user.id):
+        await c.answer("Нет доступа", show_alert=True)
+        return
+
     async with aiosqlite.connect(DB) as d:
-        cur = await d.execute("SELECT id FROM orders ORDER BY id DESC LIMIT 10"); ids = await cur.fetchall()
-    if not ids: await c.message.answer("Заказов пока нет.")
+        cur = await d.execute(
+            "SELECT status, COUNT(*) FROM orders GROUP BY status"
+        )
+        counts = dict(await cur.fetchall())
+
+    await c.message.answer(
+        "📦 <b>Управление заказами</b>\n\n"
+        "Выберите категорию:",
+        reply_markup=orders_categories_kb(counts)
+    )
+    await c.answer()
+
+
+@dp.callback_query(F.data.startswith("a_orders_status:"))
+async def a_orders_status(c: CallbackQuery):
+    if not admin(c.from_user.id):
+        await c.answer("Нет доступа", show_alert=True)
+        return
+
+    status = c.data.split(":", 1)[1]
+
+    if status not in ORDER_STATUSES:
+        await c.answer("Неизвестная категория", show_alert=True)
+        return
+
+    async with aiosqlite.connect(DB) as d:
+        cur = await d.execute(
+            "SELECT id FROM orders WHERE status=? ORDER BY id DESC LIMIT 10",
+            (status,)
+        )
+        ids = await cur.fetchall()
+
+    if not ids:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="⬅️ К категориям",
+                callback_data="a_orders"
+            )
+        ]])
+
+        await c.message.answer(
+            f"{ORDER_STATUSES[status]}\n\nЗаказов в этой категории пока нет.",
+            reply_markup=kb
+        )
+        await c.answer()
+        return
+
+    rows = []
+
     for (oid,) in ids:
         o = await order_get(oid)
-        kb = admin_kb(oid, include_paid=(o["status"] == "payment_review")) if o["status"] in ("payment_review","paid") else None
-        await c.message.answer(order_description(o), reply_markup=kb)
+        if not o:
+            continue
+
+        rows.append([
+            InlineKeyboardButton(
+                text=f"Заказ №{oid} — {o['quantity']} ⭐ — {fmt(o['amount'])}",
+                callback_data=f"a_order:{oid}"
+            )
+        ])
+
+    rows.append([
+        InlineKeyboardButton(
+            text="⬅️ К категориям",
+            callback_data="a_orders"
+        )
+    ])
+
+    await c.message.answer(
+        f"📦 <b>{ORDER_STATUSES[status]}</b>\n\n"
+        "Выберите заказ:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)
+    )
+    await c.answer()
+
+
+@dp.callback_query(F.data.startswith("a_order:"))
+async def a_order_detail(c: CallbackQuery):
+    if not admin(c.from_user.id):
+        await c.answer("Нет доступа", show_alert=True)
+        return
+
+    oid = int(c.data.split(":")[1])
+    o = await order_get(oid)
+
+    if not o:
+        await c.answer("Заказ не найден", show_alert=True)
+        return
+
+    status_name = ORDER_STATUSES.get(o["status"], o["status"])
+
+    await c.message.answer(
+        "📋 <b>Подробная информация о заказе</b>\n\n"
+        f"{order_description(o)}\n\n"
+        f"Текущий статус: <b>{status_name}</b>",
+        reply_markup=order_detail_kb(oid, o["status"])
+    )
+
     await c.answer()
 
 @dp.callback_query(F.data == "a_stats")
